@@ -382,3 +382,10 @@ The choice is a style trade-off between smooth shoulders and the boxy look, so i
 
 Which one, Q12-A, B, C or D?
 
+
+---
+## CLO3D install (reported by Work PC session, 2026-12-16)
+- Work PC DESKTOP-LHK0INU (RTX 3060 12 GB): CLO Standalone OnlineAuth 2026.2.234 (exe file version 2026.2.234.62390)
+- Path: C:\Program Files\CLO Standalone OnlineAuth\CLO_Standalone_OnlineAuth_x64.exe
+- Embedded Python 3.11 (python311.dll/zip) + CLOAPIInterface.dll; no sample .py files in install dir; plugins/ folder present
+- No Marvelous Designer. Home PC: lookup pending.
