@@ -121,7 +121,10 @@ describe('buildClaudeRequest', () => {
     [{ type: 'required' } as const, 'at least one of your tools'],
     [{ type: 'tool', name: 'get_quote' } as const, 'the get_quote tool'],
   ])('Opus 5.6: asks for the tool after the customer message instead of forcing it (%o)', (toolChoice, phrase) => {
-    const body = buildClaudeRequest({ ...req, toolChoice }, OPUS_56);
+    const body = buildClaudeRequest(
+      { ...req, toolChoice, messages: [{ role: 'user', content: 'hi', requestedTool: toolChoice }] },
+      OPUS_56,
+    );
     expect(body.model).toBe('claude-opus-5-6');
     expect(body.max_tokens).toBe(16_000);
     expect(body.tool_choice).toEqual({ type: 'auto' });
@@ -131,6 +134,11 @@ describe('buildClaudeRequest', () => {
     ]);
     // The cached prefix is untouched.
     expect(body.system).toEqual(buildClaudeRequest(req, OPUS).system);
+  });
+
+  it('a model that can force a tool gets no instruction message', () => {
+    const body = buildClaudeRequest({ ...req, messages: [{ role: 'user', content: 'hi', requestedTool: { type: 'required' } }] }, OPUS);
+    expect(body.messages).toEqual([{ role: 'user', content: 'hi' }]);
   });
 
   it('Opus 5.6: adds no instruction on auto turns and keeps a caller maxTokens', () => {

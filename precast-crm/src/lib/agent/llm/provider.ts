@@ -43,6 +43,11 @@ export interface LlmTextBlock {
 export interface LlmUserMessage {
   role: 'user';
   content: string | Array<LlmTextBlock | LlmToolResult>;
+  /** Tool use the caller requires for this message. Models that reject a forced
+   *  tool_choice get it as an instruction right after the message. It lives on the
+   *  message so every request of a run repeats it: dropping it later would edit
+   *  history and invalidate Claude's thinking blocks. */
+  requestedTool?: LlmToolChoice;
 }
 
 /** An assistant turn carries its text and any tool calls it made. */
@@ -50,6 +55,10 @@ export interface LlmAssistantMessage {
   role: 'assistant';
   content: string;
   toolCalls?: LlmToolCall[];
+  /** Claude-only: the response's content blocks exactly as received, thinking
+   *  included. Sent back verbatim within a run so the model keeps its reasoning
+   *  between tool calls. */
+  claudeContent?: unknown[];
 }
 
 export type LlmMessage = LlmUserMessage | LlmAssistantMessage;
@@ -86,6 +95,8 @@ export interface GenerateResult {
   /** Assistant text (may be empty when the turn is only tool calls). */
   text: string;
   toolCalls: LlmToolCall[];
+  /** Claude-only: see LlmAssistantMessage.claudeContent. */
+  claudeContent?: unknown[];
   usage?: LlmUsage;
   /** Vendor stop reason, normalized to a string (e.g. 'tool_use', 'end_turn'). */
   stopReason?: string;

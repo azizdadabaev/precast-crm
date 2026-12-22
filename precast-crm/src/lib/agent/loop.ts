@@ -144,7 +144,10 @@ export async function runAgentTurn(
 ): Promise<AgentTurnResult> {
   const maxTurns = deps.maxTurns ?? 12;
   const definitions = [...deps.tools.definitions(), ESCALATE_TOOL, REQUEST_APPROVAL_TOOL];
-  const messages: LlmMessage[] = [...input.history, { role: 'user', content: input.inbound }];
+  const messages: LlmMessage[] = [
+    ...input.history,
+    { role: 'user', content: input.inbound, ...(input.forceFirstTool ? { requestedTool: input.forceFirstTool } : {}) },
+  ];
   const toolCalls: Array<{ name: string; ok: boolean }> = [];
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
   let freshQuote = false;
@@ -192,6 +195,7 @@ export async function runAgentTurn(
       role: 'assistant',
       content: res.text,
       ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}),
+      ...(res.claudeContent ? { claudeContent: res.claudeContent } : {}),
     });
 
     // No tool calls → this is the final reply. Validate before returning it.

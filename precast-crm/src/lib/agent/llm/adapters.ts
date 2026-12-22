@@ -84,30 +84,42 @@ type ClaudeContentBlock =
 interface ClaudeMessage {
   /** `system` = a mid-conversation operator instruction (after a user turn). */
   role: 'user' | 'assistant' | 'system';
-  content: string | ClaudeContentBlock[];
+  /** unknown[] = a prior response's own blocks, echoed back untouched. */
+  content: string | ClaudeContentBlock[] | unknown[];
 }
 
-export function toClaudeMessages(messages: LlmMessage[]): ClaudeMessage[] {
-  return messages.map((m): ClaudeMessage => {
-    if (m.role === 'user') {
-      if (typeof m.content === 'string') return { role: 'user', content: m.content };
-      return {
-        role: 'user',
-        content: m.content.map((b) =>
-          b.type === 'text'
-            ? { type: 'text', text: b.text }
-            : { type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError ? { is_error: true } : {}) },
-        ),
-      };
-    }
-    // assistant: text block (if any) followed by tool_use blocks
-    const blocks: ClaudeContentBlock[] = [];
-    if (m.content) blocks.push({ type: 'text', text: m.content });
-    for (const tc of m.toolCalls ?? []) {
-      blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input });
-    }
-    // Claude requires non-empty content; fall back to an empty text block.
-    return { role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] };
+function toClaudeMessage(m: LlmMessage): ClaudeMessage {
+  if (m.role === 'user') {
+    if (typeof m.content === 'string') return { role: 'user', content: m.content };
+    return {
+      role: 'user',
+      content: m.content.map((b) =>
+        b.type === 'text'
+          ? { type: 'text', text: b.text }
+          : { type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError ? { is_error: true } : {}) },
+      ),
+    };
+  }
+  if (m.claudeContent?.length) return { role: 'assistant', content: m.claudeContent };
+  // assistant: text block (if any) followed by tool_use blocks
+  const blocks: ClaudeContentBlock[] = [];
+  if (m.content) blocks.push({ type: 'text', text: m.content });
+  for (const tc of m.toolCalls ?? []) {
+    blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input });
+  }
+  // Claude requires non-empty content; fall back to an empty text block.
+  return { role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] };
+}
+
+/** `forcedToolChoice` false ⇒ render each message's requestedTool as an
+ *  instruction right after it (see ModelSpec.forcedToolChoice). */
+export function toClaudeMessages(messages: LlmMessage[], forcedToolChoice = true): ClaudeMessage[] {
+  return messages.flatMap((m): ClaudeMessage[] => {
+    const out = [toClaudeMessage(m)];
+    const instruction =
+      !forcedToolChoice && m.role === 'user' && m.requestedTool ? toolInstruction(m.requestedTool) : null;
+    if (instruction) out.push({ role: 'system', content: instruction });
+    return out;
   });
 }
 
@@ -139,20 +151,13 @@ export function buildClaudeRequest(
   opts: BuildClaudeOptions = {},
 ): Record<string, unknown> {
   const cache = opts.cache ?? true;
-  const messages = toClaudeMessages(req.messages);
-  let toolChoice = req.toolChoice;
-  if (toolChoice && model.forcedToolChoice === false) {
-    // Goes after the customer's message, not into `system`, so the cached
-    // prefix stays byte-identical.
-    const instruction = toolInstruction(toolChoice);
-    if (instruction) messages.push({ role: 'system', content: instruction });
-    toolChoice = { type: 'auto' };
-  }
+  const canForce = model.forcedToolChoice !== false;
+  const toolChoice: LlmToolChoice | undefined = req.toolChoice && !canForce ? { type: 'auto' } : req.toolChoice;
   const body: Record<string, unknown> = {
     model: model.modelId,
     max_tokens: req.maxTokens ?? model.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
     system: toClaudeSystem(req.system, cache),
-    messages,
+    messages: toClaudeMessages(req.messages, canForce),
   };
   if (req.tools.length) body.tools = toClaudeTools(req.tools, cache);
   if (toolChoice) body.tool_choice = toClaudeToolChoice(toolChoice);
@@ -180,11 +185,12 @@ export function fromClaudeResponse(raw: unknown): GenerateResult {
     else if (block.type === 'tool_use' && block.id && block.name) {
       toolCalls.push({ id: block.id, name: block.name, input: (block.input as Record<string, unknown>) ?? {} });
     }
-    // thinking / redacted_thinking blocks are intentionally ignored
+    // thinking blocks carry nothing for the reply; claudeContent keeps them
   }
   return {
     text,
     toolCalls,
+    claudeContent: resp.content,
     stopReason: resp.stop_reason ?? undefined,
     usage: resp.usage && {
       inputTokens: resp.usage.input_tokens,
