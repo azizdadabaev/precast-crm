@@ -7,7 +7,8 @@
 // Claude mechanics follow the verified Messages API (per the claude-api skill):
 // render order tools → system → messages; cache_control {type:'ephemeral',
 // ttl:'1h'} on the LAST tool def + the system block; tool_choice {type:'tool'}
-// to force a tool on price turns; NO temperature/top_p/top_k (they 400 on Opus
+// to force a tool on price turns (an instruction instead on models that reject
+// forcing — see forcedToolChoice); NO temperature/top_p/top_k (they 400 on Opus
 // 4.8); adaptive thinking. Caching hits are verified via cache_read_input_tokens.
 
 import type { AgentToolDefinition } from '@/lib/agent/tools/types';
@@ -81,32 +82,57 @@ type ClaudeContentBlock =
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean };
 
 interface ClaudeMessage {
-  role: 'user' | 'assistant';
-  content: string | ClaudeContentBlock[];
+  /** `system` = a mid-conversation operator instruction (after a user turn). */
+  role: 'user' | 'assistant' | 'system';
+  /** unknown[] = a prior response's own blocks, echoed back untouched. */
+  content: string | ClaudeContentBlock[] | unknown[];
 }
 
-export function toClaudeMessages(messages: LlmMessage[]): ClaudeMessage[] {
-  return messages.map((m): ClaudeMessage => {
-    if (m.role === 'user') {
-      if (typeof m.content === 'string') return { role: 'user', content: m.content };
-      return {
-        role: 'user',
-        content: m.content.map((b) =>
-          b.type === 'text'
-            ? { type: 'text', text: b.text }
-            : { type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError ? { is_error: true } : {}) },
-        ),
-      };
-    }
-    // assistant: text block (if any) followed by tool_use blocks
-    const blocks: ClaudeContentBlock[] = [];
-    if (m.content) blocks.push({ type: 'text', text: m.content });
-    for (const tc of m.toolCalls ?? []) {
-      blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input });
-    }
-    // Claude requires non-empty content; fall back to an empty text block.
-    return { role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] };
+function toClaudeMessage(m: LlmMessage): ClaudeMessage {
+  if (m.role === 'user') {
+    if (typeof m.content === 'string') return { role: 'user', content: m.content };
+    return {
+      role: 'user',
+      content: m.content.map((b) =>
+        b.type === 'text'
+          ? { type: 'text', text: b.text }
+          : { type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError ? { is_error: true } : {}) },
+      ),
+    };
+  }
+  if (m.claudeContent?.length) return { role: 'assistant', content: m.claudeContent };
+  // assistant: text block (if any) followed by tool_use blocks
+  const blocks: ClaudeContentBlock[] = [];
+  if (m.content) blocks.push({ type: 'text', text: m.content });
+  for (const tc of m.toolCalls ?? []) {
+    blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input });
+  }
+  // Claude requires non-empty content; fall back to an empty text block.
+  return { role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] };
+}
+
+/** `forcedToolChoice` false ⇒ render each message's requestedTool as an
+ *  instruction right after it (see ModelSpec.forcedToolChoice). */
+export function toClaudeMessages(messages: LlmMessage[], forcedToolChoice = true): ClaudeMessage[] {
+  return messages.flatMap((m): ClaudeMessage[] => {
+    const out = [toClaudeMessage(m)];
+    const instruction =
+      !forcedToolChoice && m.role === 'user' && m.requestedTool ? toolInstruction(m.requestedTool) : null;
+    if (instruction) out.push({ role: 'system', content: instruction });
+    return out;
   });
+}
+
+/** Stand-in for a forced tool_choice on models that reject one. */
+function toolInstruction(tc: LlmToolChoice): string | null {
+  switch (tc.type) {
+    case 'auto':
+      return null;
+    case 'required':
+      return 'Call at least one of your tools before you reply to the message above. Do not answer it with text alone.';
+    case 'tool':
+      return `Call the ${tc.name} tool before you reply to the message above. Do not answer it with text alone.`;
+  }
 }
 
 export interface BuildClaudeOptions {
@@ -125,14 +151,16 @@ export function buildClaudeRequest(
   opts: BuildClaudeOptions = {},
 ): Record<string, unknown> {
   const cache = opts.cache ?? true;
+  const canForce = model.forcedToolChoice !== false;
+  const toolChoice: LlmToolChoice | undefined = req.toolChoice && !canForce ? { type: 'auto' } : req.toolChoice;
   const body: Record<string, unknown> = {
     model: model.modelId,
-    max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
+    max_tokens: req.maxTokens ?? model.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
     system: toClaudeSystem(req.system, cache),
-    messages: toClaudeMessages(req.messages),
+    messages: toClaudeMessages(req.messages, canForce),
   };
   if (req.tools.length) body.tools = toClaudeTools(req.tools, cache);
-  if (req.toolChoice) body.tool_choice = toClaudeToolChoice(req.toolChoice);
+  if (toolChoice) body.tool_choice = toClaudeToolChoice(toolChoice);
   if (opts.thinking ?? true) body.thinking = { type: 'adaptive' };
   return body;
 }
@@ -157,11 +185,12 @@ export function fromClaudeResponse(raw: unknown): GenerateResult {
     else if (block.type === 'tool_use' && block.id && block.name) {
       toolCalls.push({ id: block.id, name: block.name, input: (block.input as Record<string, unknown>) ?? {} });
     }
-    // thinking / redacted_thinking blocks are intentionally ignored
+    // thinking blocks carry nothing for the reply; claudeContent keeps them
   }
   return {
     text,
     toolCalls,
+    claudeContent: resp.content,
     stopReason: resp.stop_reason ?? undefined,
     usage: resp.usage && {
       inputTokens: resp.usage.input_tokens,

@@ -36,6 +36,7 @@ describe('model registry invariants', () => {
 
   it('lists the specific latest models we verified for testing', () => {
     for (const key of [
+      'claude-opus-5-6',
       'claude-opus-4-8',
       'claude-sonnet-4-6',
       'gemini-3.1-pro',

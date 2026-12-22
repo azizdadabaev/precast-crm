@@ -55,6 +55,11 @@ export interface ModelSpec {
   bakeOff: boolean;
   /** True ⇒ modelId is a moving alias; pin a dated snapshot before Shadow. */
   requiresSnapshotPin?: boolean;
+  /** False ⇒ the API rejects a forced tool call (400); the adapter asks for one
+   *  in an instruction instead. Omitted ⇒ forcing works. */
+  forcedToolChoice?: boolean;
+  /** Output cap when the caller sets none. Thinking tokens count toward it. */
+  defaultMaxTokens?: number;
   notes?: string;
 }
 
@@ -62,6 +67,19 @@ export interface ModelSpec {
 // Best measured Uzbek score in the lineage + strongest agentic tool-calling;
 // no raw-audio input, so Claude never does voice STT. (spec §3)
 const ANTHROPIC: ModelSpec[] = [
+  {
+    key: 'claude-opus-5-6',
+    provider: 'anthropic',
+    modelId: 'claude-opus-5-6',
+    label: 'Claude Opus 5.6',
+    roles: ['brain', 'vision'],
+    pricing: { inputPerMTok: 4, outputPerMTok: 20, cachedInputPerMTok: 0.2 },
+    capabilities: { vision: true, audioInput: false, contextWindow: 1_000_000 },
+    bakeOff: true,
+    forcedToolChoice: false,
+    defaultMaxTokens: 16_000,
+    notes: 'Id/price verified 2026-12-22. Always thinks. Requires 30-day data retention at Anthropic.',
+  },
   {
     key: 'claude-opus-4-8',
     provider: 'anthropic',

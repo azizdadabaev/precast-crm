@@ -144,7 +144,10 @@ export async function runAgentTurn(
 ): Promise<AgentTurnResult> {
   const maxTurns = deps.maxTurns ?? 12;
   const definitions = [...deps.tools.definitions(), ESCALATE_TOOL, REQUEST_APPROVAL_TOOL];
-  const messages: LlmMessage[] = [...input.history, { role: 'user', content: input.inbound }];
+  const messages: LlmMessage[] = [
+    ...input.history,
+    { role: 'user', content: input.inbound, ...(input.forceFirstTool ? { requestedTool: input.forceFirstTool } : {}) },
+  ];
   const toolCalls: Array<{ name: string; ok: boolean }> = [];
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
   let freshQuote = false;
@@ -178,6 +181,12 @@ export async function runAgentTurn(
     usage.cacheReadInputTokens += res.usage?.cacheReadInputTokens ?? 0;
     usage.cacheCreationInputTokens += res.usage?.cacheCreationInputTokens ?? 0;
 
+    // Claude's safety classifier stopped the response: its text can be empty or
+    // cut off and its tool calls incomplete, so use none of it.
+    if (res.stopReason === 'refusal') {
+      return done({ action: 'escalate', reason: 'model safety check stopped the reply — please answer manually' });
+    }
+
     // DEFERRED (spec §4.3 rolling key-facts summary from ~turn 10) → Plan 09:
     // inject a synthesized name/dims/agreed-price/quote_id note here once
     // multi-turn degradation is measured. The 12-turn guard bounds it for now.
@@ -186,6 +195,7 @@ export async function runAgentTurn(
       role: 'assistant',
       content: res.text,
       ...(res.toolCalls.length ? { toolCalls: res.toolCalls } : {}),
+      ...(res.claudeContent ? { claudeContent: res.claudeContent } : {}),
     });
 
     // No tool calls → this is the final reply. Validate before returning it.

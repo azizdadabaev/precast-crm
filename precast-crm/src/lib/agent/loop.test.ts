@@ -4,6 +4,7 @@ import { createToolRegistry } from './tools/registry';
 import { type AgentTool, type ToolResult, toolOk } from './tools/types';
 import type { GenerateRequest, GenerateResult, LlmProvider, LlmToolResult } from './llm/provider';
 import { getModel } from './llm/models';
+import { ClaudeProvider } from './llm/claude';
 
 function provider(script: GenerateResult[]): LlmProvider & { requests: GenerateRequest[] } {
   const requests: GenerateRequest[] = [];
@@ -66,6 +67,36 @@ describe('runAgentTurn', () => {
     expect(r.decision).toEqual({ action: 'escalate', reason: 'customer is upset' });
     // escalate_to_human is advertised to the model
     expect(p.requests[0].tools.some((t) => t.name === 'escalate_to_human')).toBe(true);
+  });
+
+  it('Opus 5.6: each request only appends to the last one, thinking blocks included', async () => {
+    const toolTurn = [
+      { type: 'thinking', thinking: '', signature: 'sig' },
+      { type: 'tool_use', id: 't1', name: 'get_quote', input: {} },
+    ];
+    const replies = [
+      { content: toolTurn, stop_reason: 'tool_use' },
+      { content: [{ type: 'text', text: 'Xo\'p.' }], stop_reason: 'end_turn' },
+    ];
+    const bodies: Array<{ messages: unknown[]; system: unknown; tools: unknown; tool_choice: unknown }> = [];
+    const p = new ClaudeProvider(getModel('claude-opus-5-6')!, {
+      client: { messages: { create: async (b) => { bodies.push(structuredClone(b) as (typeof bodies)[number]); return replies[bodies.length - 1]; } } },
+    });
+    const r = await runAgentTurn({ ...base, forceFirstTool: { type: 'required' } }, { provider: p, tools: createToolRegistry([tool('get_quote')]) });
+
+    expect(r.decision).toEqual({ action: 'reply', reply: "Xo'p." });
+    const [first, second] = bodies;
+    expect(first.messages.map((m) => (m as { role: string }).role)).toEqual(['user', 'system']);
+    expect(second.messages.slice(0, 2)).toEqual(first.messages);
+    expect(second.messages[2]).toEqual({ role: 'assistant', content: toolTurn });
+    expect([second.system, second.tools, second.tool_choice]).toEqual([first.system, first.tools, first.tool_choice]);
+  });
+
+  it('escalates on a safety refusal, ignoring its partial text and tool calls', async () => {
+    const p = provider([res({ text: 'Va alay', toolCalls: [{ id: 't1', name: REQUEST_APPROVAL_TOOL.name, input: {} }], stopReason: 'refusal' })]);
+    const r = await runAgentTurn(base, { provider: p, tools: createToolRegistry([]) });
+    expect(r.decision.action).toBe('escalate');
+    expect(r.turns).toBe(1);
   });
 
   it('returns a request_approval decision with the gathered draft (terminal)', async () => {
