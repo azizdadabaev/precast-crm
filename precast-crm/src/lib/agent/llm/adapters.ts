@@ -7,7 +7,8 @@
 // Claude mechanics follow the verified Messages API (per the claude-api skill):
 // render order tools → system → messages; cache_control {type:'ephemeral',
 // ttl:'1h'} on the LAST tool def + the system block; tool_choice {type:'tool'}
-// to force a tool on price turns; NO temperature/top_p/top_k (they 400 on Opus
+// to force a tool on price turns (an instruction instead on models that reject
+// forcing — see forcedToolChoice); NO temperature/top_p/top_k (they 400 on Opus
 // 4.8); adaptive thinking. Caching hits are verified via cache_read_input_tokens.
 
 import type { AgentToolDefinition } from '@/lib/agent/tools/types';
@@ -81,7 +82,8 @@ type ClaudeContentBlock =
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean };
 
 interface ClaudeMessage {
-  role: 'user' | 'assistant';
+  /** `system` = a mid-conversation operator instruction (after a user turn). */
+  role: 'user' | 'assistant' | 'system';
   content: string | ClaudeContentBlock[];
 }
 
@@ -109,6 +111,18 @@ export function toClaudeMessages(messages: LlmMessage[]): ClaudeMessage[] {
   });
 }
 
+/** Stand-in for a forced tool_choice on models that reject one. */
+function toolInstruction(tc: LlmToolChoice): string | null {
+  switch (tc.type) {
+    case 'auto':
+      return null;
+    case 'required':
+      return 'Call at least one of your tools before you reply to the message above. Do not answer it with text alone.';
+    case 'tool':
+      return `Call the ${tc.name} tool before you reply to the message above. Do not answer it with text alone.`;
+  }
+}
+
 export interface BuildClaudeOptions {
   /** Adaptive thinking (spec/skill default for tool-using reasoning). */
   thinking?: boolean;
@@ -125,14 +139,23 @@ export function buildClaudeRequest(
   opts: BuildClaudeOptions = {},
 ): Record<string, unknown> {
   const cache = opts.cache ?? true;
+  const messages = toClaudeMessages(req.messages);
+  let toolChoice = req.toolChoice;
+  if (toolChoice && model.forcedToolChoice === false) {
+    // Goes after the customer's message, not into `system`, so the cached
+    // prefix stays byte-identical.
+    const instruction = toolInstruction(toolChoice);
+    if (instruction) messages.push({ role: 'system', content: instruction });
+    toolChoice = { type: 'auto' };
+  }
   const body: Record<string, unknown> = {
     model: model.modelId,
-    max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
+    max_tokens: req.maxTokens ?? model.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
     system: toClaudeSystem(req.system, cache),
-    messages: toClaudeMessages(req.messages),
+    messages,
   };
   if (req.tools.length) body.tools = toClaudeTools(req.tools, cache);
-  if (req.toolChoice) body.tool_choice = toClaudeToolChoice(req.toolChoice);
+  if (toolChoice) body.tool_choice = toClaudeToolChoice(toolChoice);
   if (opts.thinking ?? true) body.thinking = { type: 'adaptive' };
   return body;
 }

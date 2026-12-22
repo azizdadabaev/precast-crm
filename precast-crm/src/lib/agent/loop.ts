@@ -178,6 +178,12 @@ export async function runAgentTurn(
     usage.cacheReadInputTokens += res.usage?.cacheReadInputTokens ?? 0;
     usage.cacheCreationInputTokens += res.usage?.cacheCreationInputTokens ?? 0;
 
+    // Claude's safety classifier stopped the response: its text can be empty or
+    // cut off and its tool calls incomplete, so use none of it.
+    if (res.stopReason === 'refusal') {
+      return done({ action: 'escalate', reason: 'model safety check stopped the reply — please answer manually' });
+    }
+
     // DEFERRED (spec §4.3 rolling key-facts summary from ~turn 10) → Plan 09:
     // inject a synthesized name/dims/agreed-price/quote_id note here once
     // multi-turn degradation is measured. The 12-turn guard bounds it for now.

@@ -26,6 +26,7 @@ const TOOLS: AgentToolDefinition[] = [
 ];
 
 const OPUS = getModel('claude-opus-4-8')!;
+const OPUS_56 = getModel('claude-opus-5-6')!;
 
 describe('Claude tool + caching adapters', () => {
   it('maps inputSchema→input_schema and caches ONLY the last tool', () => {
@@ -114,6 +115,29 @@ describe('buildClaudeRequest', () => {
     expect(body).not.toHaveProperty('temperature');
     expect(body).not.toHaveProperty('top_p');
     expect(body).not.toHaveProperty('top_k');
+  });
+
+  it.each([
+    [{ type: 'required' } as const, 'at least one of your tools'],
+    [{ type: 'tool', name: 'get_quote' } as const, 'the get_quote tool'],
+  ])('Opus 5.6: asks for the tool after the customer message instead of forcing it (%o)', (toolChoice, phrase) => {
+    const body = buildClaudeRequest({ ...req, toolChoice }, OPUS_56);
+    expect(body.model).toBe('claude-opus-5-6');
+    expect(body.max_tokens).toBe(16_000);
+    expect(body.tool_choice).toEqual({ type: 'auto' });
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'hi' },
+      { role: 'system', content: expect.stringContaining(phrase) },
+    ]);
+    // The cached prefix is untouched.
+    expect(body.system).toEqual(buildClaudeRequest(req, OPUS).system);
+  });
+
+  it('Opus 5.6: adds no instruction on auto turns and keeps a caller maxTokens', () => {
+    const body = buildClaudeRequest({ ...req, toolChoice: { type: 'auto' }, maxTokens: 8192 }, OPUS_56);
+    expect(body.messages).toEqual([{ role: 'user', content: 'hi' }]);
+    expect(body.tool_choice).toEqual({ type: 'auto' });
+    expect(body.max_tokens).toBe(8192);
   });
 
   it('honours maxTokens override, thinking:false, and omits tools when none', () => {

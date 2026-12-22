@@ -68,6 +68,13 @@ describe('runAgentTurn', () => {
     expect(p.requests[0].tools.some((t) => t.name === 'escalate_to_human')).toBe(true);
   });
 
+  it('escalates on a safety refusal, ignoring its partial text and tool calls', async () => {
+    const p = provider([res({ text: 'Va alay', toolCalls: [{ id: 't1', name: REQUEST_APPROVAL_TOOL.name, input: {} }], stopReason: 'refusal' })]);
+    const r = await runAgentTurn(base, { provider: p, tools: createToolRegistry([]) });
+    expect(r.decision.action).toBe('escalate');
+    expect(r.turns).toBe(1);
+  });
+
   it('returns a request_approval decision with the gathered draft (terminal)', async () => {
     const p = provider([res({ toolCalls: [{ id: 't1', name: REQUEST_APPROVAL_TOOL.name, input: { quote_id: 'q1', customer_name: 'Akmal', customer_phone: '998901112233', delivery_address: 'Tashkent', notes: 'asap' } }] })]);
     const r = await runAgentTurn(base, { provider: p, tools: createToolRegistry([]) });
